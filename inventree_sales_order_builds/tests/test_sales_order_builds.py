@@ -1,0 +1,331 @@
+"""Tests for the Sales Order Builds plugin.
+
+Run from an InvenTree source checkout, with the plugin installed:
+
+    cd src/backend/InvenTree
+    INVENTREE_PLUGINS_ENABLED=True python manage.py test inventree_sales_order_builds
+"""
+
+from unittest import mock
+
+from django.core.exceptions import ValidationError
+
+from build.models import Build
+from build.status_codes import BuildStatus
+from company.models import Company
+from InvenTree.unit_test import InvenTreeTestCase
+from order.models import SalesOrder, SalesOrderAllocation, SalesOrderLineItem
+from order.status_codes import SalesOrderStatus
+from part.models import BomItem, Part
+from plugin import registry
+from stock.models import StockItem
+
+SLUG = 'salesorderbuilds'
+
+
+class SalesOrderBuildsTest(InvenTreeTestCase):
+    """End-to-end tests against real InvenTree models."""
+
+    @classmethod
+    def setUpTestData(cls):
+        """Parts, BOMs and a customer."""
+        super().setUpTestData()
+
+        if SLUG not in registry.plugins_full:
+            registry.reload_plugins(full_reload=True, collect=True)
+        registry.set_plugin_state(SLUG, True)
+
+        cls.customer = Company.objects.create(name='Mine Co', is_customer=True)
+
+        cls.wire = Part.objects.create(
+            name='Wire 1.5mm', description='Wire', component=True
+        )
+        cls.contact = Part.objects.create(
+            name='DT contact', description='Contact', component=True
+        )
+        cls.bolt = Part.objects.create(
+            name='Bolt', description='Not an assembly', salable=True
+        )
+
+        cls.harness = Part.objects.create(
+            name='Harness A', description='Harness', assembly=True, salable=True
+        )
+        BomItem.objects.create(part=cls.harness, sub_part=cls.wire, quantity=3)
+        BomItem.objects.create(part=cls.harness, sub_part=cls.contact, quantity=4)
+
+        cls.harness_b = Part.objects.create(
+            name='Harness B', description='Harness', assembly=True, salable=True
+        )
+        BomItem.objects.create(part=cls.harness_b, sub_part=cls.wire, quantity=1)
+
+    def setUp(self):
+        """Validate BOMs and create a draft order."""
+        super().setUp()
+
+        self.plugin = registry.get_plugin(SLUG)
+        self.assertIsNotNone(self.plugin)
+
+        # Reset settings to defaults for every test
+        for key, spec in self.plugin.SETTINGS.items():
+            self.plugin.set_setting(key, spec['default'])
+
+        self.harness.refresh_from_db()
+        self.harness_b.refresh_from_db()
+        self.harness.validate_bom(self.user)
+        self.harness_b.validate_bom(self.user)
+
+        self.order = SalesOrder.objects.create(
+            customer=self.customer, reference='SO-0001'
+        )
+
+    # -------------------------------------------------------------- helpers
+
+    def add_line(self, part, qty):
+        """Add a line to the order."""
+        return SalesOrderLineItem.objects.create(
+            order=self.order, part=part, quantity=qty
+        )
+
+    def issue(self):
+        """Mark the order issued (without relying on the background worker)."""
+        self.order.status = SalesOrderStatus.IN_PROGRESS.value
+        self.order.save()
+
+    def run_plugin(self):
+        """Process the order, executing on-commit callbacks."""
+        with self.captureOnCommitCallbacks(execute=True):
+            return self.plugin.process_order(self.order.pk)
+
+    def builds(self, part=None):
+        """Builds linked to the order."""
+        qs = Build.objects.filter(sales_order=self.order)
+        return qs.filter(part=part) if part else qs
+
+    # ---------------------------------------------------------------- tests
+
+    def test_builds_created_for_assemblies(self):
+        """Assembly lines get builds, other lines don't; same-part lines are summed."""
+        self.add_line(self.harness, 2)
+        self.add_line(self.harness, 3)
+        self.add_line(self.harness_b, 1)
+        self.add_line(self.bolt, 10)
+        self.issue()
+
+        result = self.run_plugin()
+
+        self.assertEqual(len(result.created), 2)
+        self.assertEqual(self.builds().count(), 2)
+
+        build = self.builds(self.harness).get()
+        self.assertEqual(build.quantity, 5)
+        self.assertEqual(build.status, BuildStatus.PENDING.value)
+        self.assertEqual(build.title, 'Build for SO-0001')
+        self.assertEqual(self.builds(self.harness_b).get().quantity, 1)
+
+    def test_idempotent(self):
+        """Running twice does not create duplicate builds."""
+        self.add_line(self.harness, 2)
+        self.issue()
+
+        self.run_plugin()
+        result = self.run_plugin()
+
+        self.assertEqual(result.created, [])
+        self.assertEqual(self.builds().count(), 1)
+
+    def test_draft_order_ignored(self):
+        """A pending (not issued) order gets nothing."""
+        self.add_line(self.harness, 2)
+
+        self.assertIsNone(self.run_plugin())
+        self.assertEqual(self.builds().count(), 0)
+
+    def test_unvalidated_bom_skipped(self):
+        """Unvalidated BOM -> no build, reason reported."""
+        self.harness.validate_bom(self.user, valid=False)
+        self.add_line(self.harness, 2)
+        self.add_line(self.harness_b, 1)
+        self.issue()
+
+        result = self.run_plugin()
+
+        self.assertEqual(self.builds(self.harness).count(), 0)
+        self.assertEqual(self.builds(self.harness_b).count(), 1)
+        self.assertEqual(len(result.skipped), 1)
+        self.assertIn('BOM', result.skipped[0][1])
+
+    def test_bom_changed_after_validation_skipped(self):
+        """Editing the BOM after validation (drift) blocks the build."""
+        seal = Part.objects.create(name='Seal plug', description='Seal', component=True)
+        BomItem.objects.create(part=self.harness, sub_part=seal, quantity=1)
+        self.add_line(self.harness, 2)
+        self.issue()
+
+        result = self.run_plugin()
+
+        self.assertEqual(self.builds().count(), 0)
+        self.assertEqual(len(result.skipped), 1)
+
+    def test_bom_check_can_be_disabled(self):
+        """With the BOM requirement off, unvalidated assemblies still build."""
+        self.harness.validate_bom(self.user, valid=False)
+        self.plugin.set_setting('REQUIRE_VALID_BOM', False)
+        self.add_line(self.harness, 2)
+        self.issue()
+
+        self.run_plugin()
+
+        self.assertEqual(self.builds().count(), 1)
+
+    def test_inactive_part_skipped(self):
+        """Inactive assembly is skipped."""
+        self.harness.active = False
+        self.harness.save()
+        self.add_line(self.harness, 1)
+        self.issue()
+
+        result = self.run_plugin()
+
+        self.assertEqual(self.builds().count(), 0)
+        self.assertIn('inactive', result.skipped[0][1])
+
+        self.harness.active = True
+        self.harness.save()
+
+    def test_line_increase_tops_up(self):
+        """Raising a line quantity on an issued order adds a top-up build."""
+        line = self.add_line(self.harness, 2)
+        self.issue()
+        self.run_plugin()
+
+        line.quantity = 5
+        line.save()
+        self.run_plugin()
+
+        qtys = sorted(self.builds(self.harness).values_list('quantity', flat=True))
+        self.assertEqual(qtys, [2, 3])
+
+    def test_cancelled_build_replaced(self):
+        """A cancelled build no longer counts, so it gets replaced."""
+        self.add_line(self.harness, 2)
+        self.issue()
+        self.run_plugin()
+
+        build = self.builds().get()
+        build.status = BuildStatus.CANCELLED.value
+        build.save()
+
+        self.run_plugin()
+
+        self.assertEqual(
+            self.builds().exclude(status=BuildStatus.CANCELLED.value).count(), 1
+        )
+
+    def test_stock_allocation_reduces_build(self):
+        """Full mode: stock already allocated to the line is not rebuilt."""
+        line = self.add_line(self.harness, 5)
+        item = StockItem.objects.create(part=self.harness, quantity=2)
+        SalesOrderAllocation.objects.create(line=line, item=item, quantity=2)
+        self.issue()
+
+        self.run_plugin()
+
+        self.assertEqual(self.builds().get().quantity, 3)
+
+    def test_full_mode_ignores_free_stock(self):
+        """Full mode builds to order even when free stock exists."""
+        StockItem.objects.create(part=self.harness, quantity=10)
+        self.add_line(self.harness, 4)
+        self.issue()
+
+        self.run_plugin()
+
+        self.assertEqual(self.builds().get().quantity, 4)
+
+    def test_shortfall_mode_uses_free_stock(self):
+        """Shortfall mode only builds what free stock cannot cover."""
+        self.plugin.set_setting('QUANTITY_MODE', 'shortfall')
+        StockItem.objects.create(part=self.harness, quantity=3)
+        self.add_line(self.harness, 4)
+        self.add_line(self.harness_b, 2)
+        StockItem.objects.create(part=self.harness_b, quantity=5)
+        self.issue()
+
+        result = self.run_plugin()
+
+        self.assertEqual(self.builds(self.harness).get().quantity, 1)
+        self.assertEqual(self.builds(self.harness_b).count(), 0)
+        self.assertIn(self.harness_b, result.covered)
+
+    def test_validation_plugin_veto(self):
+        """A ValidationError from Build.save (e.g. a ValidationMixin plugin) skips just that part."""
+        self.add_line(self.harness, 1)
+        self.add_line(self.harness_b, 1)
+        self.issue()
+
+        real = Build.run_plugin_validation
+
+        def veto(build):
+            if build.part_id == self.harness.pk:
+                raise ValidationError(
+                    {'part': 'BOM does not match the design revision'}
+                )
+            return real(build)
+
+        with mock.patch.object(Build, 'run_plugin_validation', veto):
+            result = self.run_plugin()
+
+        self.assertEqual(self.builds(self.harness).count(), 0)
+        self.assertEqual(self.builds(self.harness_b).count(), 1)
+        self.assertEqual(
+            result.skipped, [(self.harness, 'BOM does not match the design revision')]
+        )
+
+    def test_auto_issue(self):
+        """With AUTO_ISSUE_BUILDS the new builds go into production."""
+        self.plugin.set_setting('AUTO_ISSUE_BUILDS', True)
+        self.add_line(self.harness, 1)
+        self.issue()
+
+        self.run_plugin()
+
+        self.assertEqual(self.builds().get().status, BuildStatus.PRODUCTION.value)
+
+    def test_title_template(self):
+        """Title placeholders, and a broken template falls back."""
+        self.plugin.set_setting('BUILD_TITLE', '{order} / {customer} / {part}')
+        self.add_line(self.harness, 1)
+        self.issue()
+        self.run_plugin()
+        self.assertEqual(self.builds().get().title, 'SO-0001 / Mine Co / Harness A')
+
+        self.plugin.set_setting('BUILD_TITLE', '{nope}')
+        self.add_line(self.harness_b, 1)
+        self.run_plugin()
+        self.assertEqual(self.builds(self.harness_b).get().title, 'Build for SO-0001')
+
+    def test_events(self):
+        """Event subscription and dispatch."""
+        self.assertTrue(self.plugin.wants_process_event('salesorder.issued'))
+        self.assertTrue(
+            self.plugin.wants_process_event('order_salesorderlineitem.created')
+        )
+        self.assertFalse(self.plugin.wants_process_event('salesorder.completed'))
+
+        self.plugin.set_setting('FOLLOW_LINE_CHANGES', False)
+        self.assertFalse(
+            self.plugin.wants_process_event('order_salesorderlineitem.saved')
+        )
+
+        line = self.add_line(self.harness, 2)
+        self.issue()
+
+        with self.captureOnCommitCallbacks(execute=True):
+            self.plugin.process_event('salesorder.issued', id=self.order.pk)
+        self.assertEqual(self.builds().count(), 1)
+
+        line.quantity = 3
+        line.save()
+        with self.captureOnCommitCallbacks(execute=True):
+            self.plugin.process_event('order_salesorderlineitem.saved', id=line.pk)
+        self.assertEqual(self.builds().count(), 2)

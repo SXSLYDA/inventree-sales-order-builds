@@ -1,0 +1,53 @@
+[build-system]
+requires = ["setuptools>=64", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "inventree-sales-order-builds"
+dynamic = ["version"]
+description = "InvenTree plugin: automatically create build orders for assembly lines when a sales order is issued"
+readme = "README.md"
+license = { text = "MIT" }
+authors = [{ name = "OMG Harness" }]
+requires-python = ">=3.11"
+keywords = ["inventree", "inventreeplugins", "build orders", "sales orders", "manufacturing"]
+classifiers = [
+    "Framework :: Django",
+    "Framework :: InvenTree",
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3",
+]
+dependencies = []
+
+[project.urls]
+Homepage = "https://github.com/SXSLYDA/inventree-sales-order-builds"
+Issues = "https://github.com/SXSLYDA/inventree-sales-order-builds/issues"
+
+[project.entry-points."inventree_plugins"]
+SalesOrderBuilds = "inventree_sales_order_builds.core:SalesOrderBuildsPlugin"
+
+[tool.setuptools.dynamic]
+version = { attr = "inventree_sales_order_builds.PLUGIN_VERSION" }
+
+[tool.setuptools.packages.find]
+include = ["inventree_sales_order_builds*"]
+
+[tool.ruff]
+line-length = 88
+target-version = "py311"
+
+[tool.ruff.format]
+quote-style = "single"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "UP", "B"]
+ignore = ["E501"]
+
+[tool.ruff.lint.isort]
+known-third-party = ["structlog"]
+known-first-party = ["inventree_sales_order_builds"]
+section-order = ["future", "standard-library", "django", "third-party", "inventree", "first-party", "local-folder"]
+
+[tool.ruff.lint.isort.sections]
+django = ["django"]
+inventree = ["build", "common", "company", "InvenTree", "order", "part", "plugin", "stock"]

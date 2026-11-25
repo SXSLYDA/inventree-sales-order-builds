@@ -1,0 +1,62 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    env:
+      INVENTREE_DB_ENGINE: sqlite3
+      INVENTREE_DB_NAME: ${{ github.workspace }}/test.sqlite3
+      INVENTREE_PLUGINS_ENABLED: 'True'
+      INVENTREE_PLUGIN_TESTING_SETUP: 'True'
+      INVENTREE_CONFIG_FILE: ${{ github.workspace }}/config.yaml
+      INVENTREE_SECRET_KEY: ci
+      INVENTREE_SITE_URL: http://localhost:8000
+      INVENTREE_STATIC_ROOT: ${{ github.workspace }}/data/static
+      INVENTREE_MEDIA_ROOT: ${{ github.workspace }}/data/media
+      INVENTREE_BACKUP_DIR: ${{ github.workspace }}/data/backup
+      INVENTREE_LOG_LEVEL: ERROR
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: plugin
+      - uses: actions/checkout@v4
+        with:
+          repository: inventree/InvenTree
+          ref: stable
+          path: inventree
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Install
+        run: |
+          mkdir -p data/static data/media data/backup
+          pip install -r inventree/src/backend/requirements.txt -r inventree/src/backend/requirements-dev.txt
+          pip install -e plugin ruff
+      - name: Lint
+        run: cd plugin && ruff check . && ruff format --check .
+      - name: Test
+        run: cd inventree/src/backend/InvenTree && python manage.py test inventree_sales_order_builds --noinput
+
+  publish:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: test
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - run: pip install build && python -m build
+      - uses: pypa/gh-action-pypi-publish@release/v1
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*
