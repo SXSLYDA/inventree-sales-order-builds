@@ -38,7 +38,7 @@ jobs:
         run: |
           mkdir -p data/static data/media data/backup
           pip install -r inventree/src/backend/requirements.txt -r inventree/src/backend/requirements-dev.txt
-          pip install -e plugin ruff
+          pip install -e plugin ruff==0.17.6
       - name: Lint
         run: cd plugin && ruff check . && ruff format --check .
       - name: Test

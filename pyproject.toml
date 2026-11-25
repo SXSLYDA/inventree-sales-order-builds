@@ -20,7 +20,7 @@ classifiers = [
 dependencies = []
 
 [project.optional-dependencies]
-dev = ["bump-my-version", "build", "twine", "ruff"]
+dev = ["bump-my-version", "build", "twine", "ruff==0.17.6"]
 
 [project.urls]
 Homepage = "https://github.com/SXSLYDA/inventree-sales-order-builds"

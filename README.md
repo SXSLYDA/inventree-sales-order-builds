@@ -77,7 +77,9 @@ class MyRules(ValidationMixin, InvenTreePlugin):
 
         if isinstance(instance, Build) and instance.pk is None:
             if not design_revision_matches(instance.part):
-                raise ValidationError({'part': 'BOM does not match the current design revision'})
+                raise ValidationError(
+                    {'part': 'BOM does not match the current design revision'}
+                )
 ```
 
 Return `None`, not `True`, from `validate_model_instance`. Returning `True` stops InvenTree from running any other validation plugins.
