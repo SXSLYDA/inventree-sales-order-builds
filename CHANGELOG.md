@@ -1,5 +1,9 @@
 # Changelog
 
+All notable changes to this project. Add new entries under **Unreleased**; `bump-my-version` turns that heading into the release heading.
+
+## Unreleased
+
 ## v0.1.0 - 2026-11-25
 
 First release.

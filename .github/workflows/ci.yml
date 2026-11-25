@@ -43,20 +43,55 @@ jobs:
       - name: Test
         run: cd inventree/src/backend/InvenTree && python manage.py test inventree_sales_order_builds --noinput
 
-  publish:
-    if: startsWith(github.ref, 'refs/tags/v')
-    needs: test
+  build:
     runs-on: ubuntu-latest
-    permissions:
-      id-token: write
-      contents: write
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: '3.13'
-      - run: pip install build && python -m build
+      - name: Build package
+        run: pip install build twine && python -m build && twine check --strict dist/*
+      - name: Check tag matches version
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          VERSION=$(python -c "import re; print(re.search(r\"PLUGIN_VERSION = '([^']+)'\", open('inventree_sales_order_builds/__init__.py').read()).group(1))")
+          TAG="${GITHUB_REF_NAME#v}"
+          echo "Tag: $TAG  Code: $VERSION"
+          if [ "$TAG" != "$VERSION" ]; then
+            echo "::error::Tag v$TAG does not match PLUGIN_VERSION $VERSION - use bump-my-version"
+            exit 1
+          fi
+          if ! grep -q "^## v$VERSION " CHANGELOG.md; then
+            echo "::error::CHANGELOG.md has no '## v$VERSION' entry"
+            exit 1
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist
+          path: dist/
+
+  publish:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [test, build]
+    runs-on: ubuntu-latest
+    environment: pypi
+    permissions:
+      id-token: write
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist/
+      - name: Release notes from CHANGELOG
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          awk -v v="## v$VERSION " 'index($0, v)==1 {f=1; next} /^## /{f=0} f' CHANGELOG.md > notes.md
+          cat notes.md
       - uses: pypa/gh-action-pypi-publish@release/v1
       - uses: softprops/action-gh-release@v2
         with:
+          body_path: notes.md
           files: dist/*

@@ -19,6 +19,9 @@ classifiers = [
 ]
 dependencies = []
 
+[project.optional-dependencies]
+dev = ["bump-my-version", "build", "twine", "ruff"]
+
 [project.urls]
 Homepage = "https://github.com/SXSLYDA/inventree-sales-order-builds"
 Issues = "https://github.com/SXSLYDA/inventree-sales-order-builds/issues"
@@ -31,6 +34,26 @@ version = { attr = "inventree_sales_order_builds.PLUGIN_VERSION" }
 
 [tool.setuptools.packages.find]
 include = ["inventree_sales_order_builds*"]
+
+[tool.bumpversion]
+current_version = "0.1.0"
+commit = true
+tag = true
+tag_name = "v{new_version}"
+message = "Release v{new_version}"
+allow_dirty = false
+
+[[tool.bumpversion.files]]
+filename = "inventree_sales_order_builds/__init__.py"
+search = "PLUGIN_VERSION = '{current_version}'"
+replace = "PLUGIN_VERSION = '{new_version}'"
+
+[[tool.bumpversion.files]]
+filename = "CHANGELOG.md"
+search = "## Unreleased"
+replace = """## Unreleased
+
+## v{new_version} - {now:%Y-%m-%d}"""
 
 [tool.ruff]
 line-length = 88
