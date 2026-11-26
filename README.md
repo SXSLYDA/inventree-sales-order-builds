@@ -99,25 +99,28 @@ See `.github/workflows/ci.yml` for the full set of environment variables.
 
 ## Releasing
 
-The version lives in `inventree_sales_order_builds/__init__.py` (`PLUGIN_VERSION`, shown in InvenTree's plugin list). `bump-my-version` updates it, so you never edit it by hand.
+The version lives in `inventree_sales_order_builds/version.py` (`PLUGIN_VERSION`, shown on InvenTree's Plugins page). Don't edit it by hand. `build-and-bump.ps1` bumps it, the same way the other OMG InvenTree plugins do.
 
-```bash
-pip install -e .[dev]
+```powershell
+pip install -e .[dev]          # once, in your venv
 
-# 1. Add your changes under "## Unreleased" in CHANGELOG.md and commit them
+# 1. Add your notes under "## Unreleased" in CHANGELOG.md as you work
 
-# 2. Bump: updates the version and CHANGELOG, commits "Release vX.Y.Z" and tags it
-bump-my-version bump patch      # 0.1.0 -> 0.1.1  bug fixes
-bump-my-version bump minor      # 0.1.0 -> 0.2.0  new features
-bump-my-version bump major      # 0.1.0 -> 1.0.0  breaking changes
+# 2. Build, check, bump, commit and tag (it does NOT push)
+.\build-and-bump.ps1                  # 0.1.0 -> 0.1.1 (patch)
+.\build-and-bump.ps1 -Bump minor      # 0.1.0 -> 0.2.0
+.\build-and-bump.ps1 -Bump major      # 0.1.0 -> 1.0.0
+.\build-and-bump.ps1 -Version 0.2.0   # an exact version
 
-# 3. Push the commit and the tag
+# 3. Push the commit and the tag (PyCharm: Git -> Push, tick "Push tags")
 git push --follow-tags
 ```
 
-Pushing a `v*` tag runs the tests, builds the package, and checks the tag matches `PLUGIN_VERSION` and has a CHANGELOG entry. It then publishes to PyPI and creates a GitHub release using that version's CHANGELOG section as the notes. If the tag and the code disagree, nothing is published.
+Before changing anything, the script checks the new tag doesn't already exist. It then builds the package and runs PyPI's metadata check, and runs ruff. It stops at the first problem. If everything passes, it bumps the version, turns `## Unreleased` into `## X.Y.Z — date`, commits everything as "Release vX.Y.Z" and tags it.
 
-Use `bump-my-version show-bump` to preview, or `bump-my-version bump patch --dry-run -v` to see exactly what would change.
+Pushing the tag runs the InvenTree test suite in CI. CI then checks the tag matches `version.py` and has a CHANGELOG section. If all of that passes, it publishes the GitHub release (with that section as the notes) and the PyPI package. If the tag and the code disagree, nothing is published.
+
+To undo before pushing: `git tag -d vX.Y.Z; git reset --soft HEAD~1`
 
 ## License
 

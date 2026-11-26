@@ -4,6 +4,10 @@ All notable changes to this project. Add new entries under **Unreleased**; `bump
 
 ## Unreleased
 
+## 0.1.1 — 2026-11-26
+
+- **Fix: the skipped-lines notification wasn't saved when a reason was long.** InvenTree keeps a notification's message in 250 characters; a longer one (e.g. a ValidationMixin plugin's reason such as OMG's BOM check) failed with `value too long for type character varying(250)`, so nobody was told. The message now names every skipped part first, then as much of the reasons as fits, ending with "…"; the full reasons are in the log.
+
 ## v0.1.0 - 2026-11-25
 
 First release.

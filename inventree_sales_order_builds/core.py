@@ -26,6 +26,30 @@ EVENT_LINE_CREATED = 'order_salesorderlineitem.created'
 EVENT_LINE_SAVED = 'order_salesorderlineitem.saved'
 
 
+# InvenTree keeps a notification's name and message in 250-character columns - a longer one isn't saved
+# (DataError), so nobody is told.
+NOTIFICATION_LIMIT = 250
+
+
+def _fit(text: str, limit: int = NOTIFICATION_LIMIT) -> str:
+    """The text on one line, cut to the limit with an ellipsis."""
+    text = ' '.join(str(text).split())
+    return text if len(text) <= limit else text[: limit - 1].rstrip() + '\u2026'
+
+
+def skipped_message(skipped, limit: int = NOTIFICATION_LIMIT) -> str:
+    """The skipped lines in one notification message within the limit: every part named first, then the
+    reasons as far as they fit - a validation plugin's reason (e.g. OMG's BOM check) can be long."""
+    names = ', '.join(part.full_name for part, _reason in skipped)
+    head = f'No build order for {names}'
+    reasons = '; '.join(f'{part.full_name}: {reason}' for part, reason in skipped)
+    return (
+        _fit(f'{head} - {reasons}', limit)
+        if len(head) + 3 < limit
+        else _fit(head, limit)
+    )
+
+
 class SalesOrderBuildsPlugin(EventMixin, SettingsMixin, InvenTreePlugin):
     """Automatically create build orders for assemblies on sales orders."""
 
@@ -242,14 +266,16 @@ class SalesOrderBuildsPlugin(EventMixin, SettingsMixin, InvenTreePlugin):
         if not targets:
             return
 
-        lines = '; '.join(
-            f'{part.full_name}: {reason}' for part, reason in result.skipped
+        logger.info(
+            'Sales order lines without a build order',
+            order=order.reference,
+            skipped=[f'{part.full_name}: {reason}' for part, reason in result.skipped],
         )
 
         context = {
             'order': order,
-            'name': f'Sales order {order.reference}: build orders not created',
-            'message': f'Some assembly lines did not get a build order - {lines}',
+            'name': _fit(f'Sales order {order.reference}: build orders not created'),
+            'message': skipped_message(result.skipped),
             'link': InvenTree.helpers_model.construct_absolute_url(
                 order.get_absolute_url()
             ),

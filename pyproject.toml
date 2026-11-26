@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=64", "wheel"]
+requires = ["setuptools>=77", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -7,20 +7,19 @@ name = "inventree-sales-order-builds"
 dynamic = ["version"]
 description = "InvenTree plugin: automatically create build orders for assembly lines when a sales order is issued"
 readme = "README.md"
-license = { text = "MIT" }
+license = "MIT"
 authors = [{ name = "OMG Harness" }]
 requires-python = ">=3.11"
 keywords = ["inventree", "inventreeplugins", "build orders", "sales orders", "manufacturing"]
 classifiers = [
     "Framework :: Django",
     "Framework :: InvenTree",
-    "License :: OSI Approved :: MIT License",
     "Programming Language :: Python :: 3",
 ]
 dependencies = []
 
 [project.optional-dependencies]
-dev = ["bump-my-version", "build", "twine", "ruff==0.17.6"]
+dev = ["build", "twine", "ruff==0.17.6"]
 
 [project.urls]
 Homepage = "https://github.com/SXSLYDA/inventree-sales-order-builds"
@@ -30,30 +29,10 @@ Issues = "https://github.com/SXSLYDA/inventree-sales-order-builds/issues"
 SalesOrderBuilds = "inventree_sales_order_builds.core:SalesOrderBuildsPlugin"
 
 [tool.setuptools.dynamic]
-version = { attr = "inventree_sales_order_builds.PLUGIN_VERSION" }
+version = { attr = "inventree_sales_order_builds.version.PLUGIN_VERSION" }
 
 [tool.setuptools.packages.find]
 include = ["inventree_sales_order_builds*"]
-
-[tool.bumpversion]
-current_version = "0.1.0"
-commit = true
-tag = true
-tag_name = "v{new_version}"
-message = "Release v{new_version}"
-allow_dirty = false
-
-[[tool.bumpversion.files]]
-filename = "inventree_sales_order_builds/__init__.py"
-search = "PLUGIN_VERSION = '{current_version}'"
-replace = "PLUGIN_VERSION = '{new_version}'"
-
-[[tool.bumpversion.files]]
-filename = "CHANGELOG.md"
-search = "## Unreleased"
-replace = """## Unreleased
-
-## v{new_version} - {now:%Y-%m-%d}"""
 
 [tool.ruff]
 line-length = 88

@@ -1,3 +1,5 @@
 """Automatically create build orders for assemblies on InvenTree sales orders."""
 
-PLUGIN_VERSION = '0.1.0'
+from .version import PLUGIN_VERSION
+
+__version__ = PLUGIN_VERSION

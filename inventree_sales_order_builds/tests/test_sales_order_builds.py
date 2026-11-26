@@ -281,6 +281,52 @@ class SalesOrderBuildsTest(InvenTreeTestCase):
             result.skipped, [(self.harness, 'BOM does not match the design revision')]
         )
 
+    def test_long_reason_still_notifies(self):
+        """A validation plugin's long reason (OMG's BOM check) - InvenTree keeps a notification in 250 characters;
+        longer wasn't saved (DataError) and nobody was told."""
+        from common.models import NotificationMessage
+
+        from ..core import NOTIFICATION_LIMIT, skipped_message
+
+        self.order.created_by = self.user
+        self.order.save()
+        self.add_line(self.harness, 1)
+        self.issue()
+        reason = (
+            'OMG: the BOM was changed in InvenTree after the last OMG sync (3 lines differ) - re-sync the '
+            'harness from OMG; the last sync left 2 review items unresolved - fix them and re-sync; the '
+            'harness has changed in OMG since the last sync (rev 4.0 synced, OMG now rev 5.0) - re-sync'
+        )
+
+        def veto(build):
+            raise ValidationError({'part': reason})
+
+        with (
+            mock.patch.object(Build, 'run_plugin_validation', veto),
+            mock.patch('common.notifications.trigger_notification') as notify,
+        ):
+            result = self.run_plugin()
+        self.assertEqual(len(result.skipped), 1)
+        # what InvenTree saves (NotificationMessage)
+        context = notify.call_args.kwargs['context']
+        self.assertLessEqual(len(context['message']), NOTIFICATION_LIMIT)
+        self.assertLessEqual(len(context['name']), NOTIFICATION_LIMIT)
+        self.assertTrue(
+            context['message'].startswith(
+                f'No build order for {self.harness.full_name} - '
+            )
+        )
+        self.assertTrue(context['message'].endswith('\u2026'))
+        self.assertLessEqual(
+            NOTIFICATION_LIMIT,
+            NotificationMessage._meta.get_field('message').max_length,
+        )
+        self.assertEqual(
+            skipped_message([(self.harness, 'short')]),
+            f'No build order for {self.harness.full_name} - '
+            f'{self.harness.full_name}: short',
+        )
+
     def test_auto_issue(self):
         """With AUTO_ISSUE_BUILDS the new builds go into production."""
         self.plugin.set_setting('AUTO_ISSUE_BUILDS', True)
