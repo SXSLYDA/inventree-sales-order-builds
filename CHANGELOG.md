@@ -1,8 +1,16 @@
 # Changelog
 
-All notable changes to this project. Add new entries under **Unreleased**; `bump-my-version` turns that heading into the release heading.
+Add notes for the next release under **Unreleased** as you work. `build-and-bump.ps1` turns that heading into the version number and date when you release.
 
 ## Unreleased
+
+## 0.1.2 — 2026-11-26
+
+- **Auto Builds panel on sales orders** (orders with assembly lines): what happened to each assembly part the last time the plugin ran - build created (with a link), nothing to build, or skipped with the **full** reason (a notification only has room for 250 characters, so long reasons such as OMG's BOM check were cut off) - plus every build order linked to the order
+- **Run again** button on the panel: creates whatever the order still needs once a reason is fixed (only the missing quantity - nothing is duplicated). Needs permission to add build orders; only for issued orders
+- Every run is recorded on the sales order (metadata key `salesorderbuilds`): when, what started it (order issued, line changed, or Run again and by whom), and each part's outcome
+- API for the panel: `GET /plugin/salesorderbuilds/order/<pk>/` and `POST /plugin/salesorderbuilds/order/<pk>/run/`
+- The skipped-lines notification now points to the Auto Builds panel for the full reasons
 
 ## 0.1.1 — 2026-11-26
 

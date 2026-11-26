@@ -71,11 +71,40 @@ class PlanResult:
     created: list = field(default_factory=list)  # Build instances
     skipped: list = field(default_factory=list)  # (part, reason) tuples
     covered: list = field(default_factory=list)  # parts already fully covered
+    lines: list = field(
+        default_factory=list
+    )  # one JSON-able record per part (see line_record)
 
     @property
     def has_problems(self) -> bool:
         """True if any assembly line was skipped."""
         return bool(self.skipped)
+
+
+def _qty(value) -> str:
+    """A quantity as plain text: 10, 2.5 (never 1E+1)."""
+    return format(Decimal(value).normalize(), 'f')
+
+
+def line_record(plan: PartPlan, status: str, reason: str = '', build=None) -> dict:
+    """What happened to one part, as stored on the sales order and shown in its panel.
+
+    status: 'created' (a build was made), 'skipped' (it couldn't be - see reason) or 'covered'
+    (nothing more to build).
+    """
+    return {
+        'part': plan.part.pk,
+        'part_name': plan.part.full_name,
+        'status': status,
+        'reason': reason,
+        'ordered': _qty(plan.ordered),
+        'from_stock': _qty(plan.from_stock),
+        'existing_builds': _qty(plan.existing_builds),
+        'free_stock': _qty(plan.free_stock),
+        'to_build': plan.to_build,
+        'build': build.pk if build else None,
+        'build_reference': build.reference if build else '',
+    }
 
 
 def check_part(part, options: PlanOptions) -> str | None:
@@ -172,10 +201,12 @@ def create_builds(order, options: PlanOptions) -> PlanResult:
 
         if qty <= 0:
             result.covered.append(plan.part)
+            result.lines.append(line_record(plan, 'covered'))
             continue
 
         if plan.skip_reason:
             result.skipped.append((plan.part, plan.skip_reason))
+            result.lines.append(line_record(plan, 'skipped', plan.skip_reason))
             continue
 
         try:
@@ -196,6 +227,7 @@ def create_builds(order, options: PlanOptions) -> PlanResult:
             # "require valid BOM / active / locked part" settings
             reason = '; '.join(_flatten_errors(exc)) or str(exc)
             result.skipped.append((plan.part, reason))
+            result.lines.append(line_record(plan, 'skipped', reason))
             logger.warning(
                 'Sales order build not created',
                 order=order.reference,
@@ -205,6 +237,7 @@ def create_builds(order, options: PlanOptions) -> PlanResult:
             continue
 
         result.created.append(build)
+        result.lines.append(line_record(plan, 'created', build=build))
 
     return result
 

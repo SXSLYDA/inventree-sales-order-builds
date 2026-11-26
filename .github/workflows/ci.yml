@@ -30,6 +30,8 @@ jobs:
           python-version: '3.13'
       - run: pip install -e .[dev]
       - run: ruff check . && ruff format --check .
+      - name: Panel JavaScript syntax
+        run: node --check inventree_sales_order_builds/static/sales_order_panel.js
       - name: Package builds and passes PyPI checks
         run: python -m build && twine check --strict dist/*
       - name: Release tag matches version.py and CHANGELOG.md

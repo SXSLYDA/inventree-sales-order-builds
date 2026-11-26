@@ -2,6 +2,10 @@
 
 Creates build orders for the assembly lines on a sales order when the order
 is issued, so build-to-order items don't have to be raised one line at a time.
+
+Every run is recorded on the sales order (metadata key "salesorderbuilds"):
+what happened to each assembly part and, for a skipped one, the full reason.
+The order's "Auto Builds" panel shows it, with a "Run again" button.
 """
 
 from __future__ import annotations
@@ -9,12 +13,13 @@ from __future__ import annotations
 import functools
 
 from django.db import transaction
+from django.utils import timezone
 from django.utils.translation import gettext_lazy as _
 
 import structlog
 
 from plugin import InvenTreePlugin
-from plugin.mixins import EventMixin, SettingsMixin
+from plugin.mixins import EventMixin, SettingsMixin, UrlsMixin, UserInterfaceMixin
 
 from . import PLUGIN_VERSION
 from .planner import MODE_FULL, MODE_SHORTFALL, PlanOptions, create_builds
@@ -24,6 +29,10 @@ logger = structlog.get_logger('inventree')
 EVENT_ORDER_ISSUED = 'salesorder.issued'
 EVENT_LINE_CREATED = 'order_salesorderlineitem.created'
 EVENT_LINE_SAVED = 'order_salesorderlineitem.saved'
+
+# Where each run is recorded on the sales order (its metadata)
+METADATA_KEY = 'salesorderbuilds'
+PANEL_TITLE = 'Auto Builds'
 
 
 # InvenTree keeps a notification's name and message in 250-character columns - a longer one isn't saved
@@ -41,7 +50,7 @@ def skipped_message(skipped, limit: int = NOTIFICATION_LIMIT) -> str:
     """The skipped lines in one notification message within the limit: every part named first, then the
     reasons as far as they fit - a validation plugin's reason (e.g. OMG's BOM check) can be long."""
     names = ', '.join(part.full_name for part, _reason in skipped)
-    head = f'No build order for {names}'
+    head = f'No build order for {names} (full reasons: {PANEL_TITLE} panel)'
     reasons = '; '.join(f'{part.full_name}: {reason}' for part, reason in skipped)
     return (
         _fit(f'{head} - {reasons}', limit)
@@ -50,7 +59,9 @@ def skipped_message(skipped, limit: int = NOTIFICATION_LIMIT) -> str:
     )
 
 
-class SalesOrderBuildsPlugin(EventMixin, SettingsMixin, InvenTreePlugin):
+class SalesOrderBuildsPlugin(
+    EventMixin, SettingsMixin, UrlsMixin, UserInterfaceMixin, InvenTreePlugin
+):
     """Automatically create build orders for assemblies on sales orders."""
 
     NAME = 'SalesOrderBuilds'
@@ -177,7 +188,49 @@ class SalesOrderBuildsPlugin(EventMixin, SettingsMixin, InvenTreePlugin):
             logger.error('Sales order not found', order_id=order_id, event=event)
             return
 
-        self.process_order(order_id)
+        self.process_order(order_id, trigger=event)
+
+    # ------------------------------------------------------- panel and API
+
+    def setup_urls(self):
+        """/plugin/salesorderbuilds/order/<pk>/ (GET: last run) and .../run/ (POST: run again)."""
+        from django.urls import path
+
+        from .api import OrderBuildsRunView, OrderBuildsView
+
+        return [
+            path('order/<int:pk>/', OrderBuildsView.as_view(), name='order'),
+            path('order/<int:pk>/run/', OrderBuildsRunView.as_view(), name='order-run'),
+        ]
+
+    def get_ui_panels(self, request, context: dict, **kwargs):
+        """The Auto Builds panel, on sales orders that have assembly lines."""
+        from order.models import SalesOrderLineItem
+
+        context = context or {}
+        if context.get('target_model') != 'salesorder':
+            return []
+
+        try:
+            order_id = int(context.get('target_id'))
+        except (TypeError, ValueError):
+            return []
+
+        if not SalesOrderLineItem.objects.filter(
+            order_id=order_id, part__assembly=True
+        ).exists():
+            return []
+
+        return [
+            {
+                'key': 'salesorderbuilds',
+                'title': PANEL_TITLE,
+                'description': 'Build orders created automatically for this order',
+                'icon': 'ti:tools:outline',
+                'source': self.plugin_static_file('sales_order_panel.js:renderPanel'),
+                'context': {'base_url': f'/{self.base_url}'},
+            }
+        ]
 
     # --------------------------------------------------------------- the work
 
@@ -196,11 +249,14 @@ class SalesOrderBuildsPlugin(EventMixin, SettingsMixin, InvenTreePlugin):
             or 'Build for {order}',
         )
 
-    def process_order(self, order_id: int):
+    def process_order(self, order_id: int, trigger: str = 'manual', user=None):
         """Create any builds the sales order still needs.
 
         Safe to run repeatedly (and from several workers at once): the order
         row is locked, and only uncovered quantity gets a new build.
+
+        trigger / user: what started this run (an event name, or 'manual' from the
+        panel's Run again button, with the user who pressed it) - recorded with it.
 
         Returns the PlanResult, or None if the order is not in progress.
         """
@@ -218,6 +274,7 @@ class SalesOrderBuildsPlugin(EventMixin, SettingsMixin, InvenTreePlugin):
                 return None
 
             result = create_builds(order, options)
+            self._record_run(order, result, options, trigger, user)
 
             build_ids = [b.pk for b in result.created]
             if build_ids:
@@ -234,6 +291,28 @@ class SalesOrderBuildsPlugin(EventMixin, SettingsMixin, InvenTreePlugin):
             self._notify_skipped(order, result)
 
         return result
+
+    @staticmethod
+    def _record_run(order, result, options, trigger, user) -> None:
+        """Store this run's outcome on the order, for the panel (and anyone reading the API).
+
+        Written with update(), not save(): saving the order would fire its own events and
+        validation for nothing.
+        """
+        from order.models import SalesOrder
+
+        metadata = dict(order.metadata or {})
+        metadata[METADATA_KEY] = {
+            'run_at': timezone.now().isoformat(),
+            'trigger': trigger,
+            'user': user.username if user else '',
+            'mode': options.mode,
+            'created': len(result.created),
+            'skipped': len(result.skipped),
+            'lines': result.lines,
+        }
+        SalesOrder.objects.filter(pk=order.pk).update(metadata=metadata)
+        order.metadata = metadata
 
     def _after_create(self, build_ids: list[int]) -> None:
         """Issue and/or allocate the new builds once they are committed."""

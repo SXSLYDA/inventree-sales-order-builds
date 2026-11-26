@@ -12,6 +12,21 @@ InvenTree only lets you raise a build from a sales order one line at a time. If 
 
 It works alongside InvenTree's built-in **Auto Create Builds** plugin. That plugin creates child builds for sub-assemblies when a build is *issued*. Turn on this plugin's **Issue builds** setting to cascade sales order → top-level build → sub-assembly builds.
 
+## The Auto Builds panel
+
+Sales orders with assembly lines get an **Auto Builds** panel. It shows what the plugin did for each assembly part the last time it ran:
+
+- **Build created**, with a link to the build order
+- **Nothing to build**, because stock or existing builds already cover it
+- **Skipped**, with the **full** reason. Examples: BOM not validated, part inactive, or a validation plugin's reason such as an OMG BOM check. The notification only has room for 250 characters, so check the panel for the complete text.
+
+The panel also lists every build order linked to the sales order. Once a reason is fixed, press **Run again** to create whatever is still needed. Only the missing quantity is built, so nothing is duplicated. Run again needs permission to add build orders, and only works on issued orders.
+
+Each run is stored on the sales order under the metadata key `salesorderbuilds`. The panel reads it from:
+
+- `GET /plugin/salesorderbuilds/order/<pk>/`: the last run and the linked build orders
+- `POST /plugin/salesorderbuilds/order/<pk>/run/`: run again
+
 ## Requirements
 
 - InvenTree 1.0 or newer

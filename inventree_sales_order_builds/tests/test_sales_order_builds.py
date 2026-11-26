@@ -313,7 +313,7 @@ class SalesOrderBuildsTest(InvenTreeTestCase):
         self.assertLessEqual(len(context['name']), NOTIFICATION_LIMIT)
         self.assertTrue(
             context['message'].startswith(
-                f'No build order for {self.harness.full_name} - '
+                f'No build order for {self.harness.full_name} (full reasons: Auto Builds panel) - '
             )
         )
         self.assertTrue(context['message'].endswith('\u2026'))
@@ -323,7 +323,7 @@ class SalesOrderBuildsTest(InvenTreeTestCase):
         )
         self.assertEqual(
             skipped_message([(self.harness, 'short')]),
-            f'No build order for {self.harness.full_name} - '
+            f'No build order for {self.harness.full_name} (full reasons: Auto Builds panel) - '
             f'{self.harness.full_name}: short',
         )
 
@@ -375,3 +375,194 @@ class SalesOrderBuildsTest(InvenTreeTestCase):
         with self.captureOnCommitCallbacks(execute=True):
             self.plugin.process_event('order_salesorderlineitem.saved', id=line.pk)
         self.assertEqual(self.builds().count(), 2)
+
+    # ------------------------------------------------ run record, panel and API
+
+    def last_run(self):
+        """The run recorded on the order."""
+        self.order.refresh_from_db()
+        return self.order.get_metadata('salesorderbuilds')
+
+    def test_run_recorded_on_order(self):
+        """Every part's outcome - with the FULL reason - is stored on the order."""
+        long_reason = (
+            'OMG: ' + 'the harness changed in OMG since the last sync - re-sync. ' * 10
+        )
+        self.add_line(self.harness, 2)
+        self.add_line(self.harness_b, 1)
+        self.add_line(self.bolt, 5)
+        StockItem.objects.create(part=self.harness_b, quantity=1)
+        self.plugin.set_setting('QUANTITY_MODE', 'shortfall')
+        self.issue()
+
+        real = Build.run_plugin_validation
+
+        def veto(build):
+            if build.part_id == self.harness.pk:
+                raise ValidationError({'part': long_reason})
+            return real(build)
+
+        with mock.patch.object(Build, 'run_plugin_validation', veto):
+            self.run_plugin()
+
+        run = self.last_run()
+        self.assertEqual(run['trigger'], 'manual')
+        self.assertEqual(run['mode'], 'shortfall')
+        self.assertEqual((run['created'], run['skipped']), (0, 1))
+        lines = {line['part']: line for line in run['lines']}
+        self.assertEqual(set(lines), {self.harness.pk, self.harness_b.pk})  # no bolt
+        self.assertEqual(lines[self.harness.pk]['status'], 'skipped')
+        self.assertEqual(lines[self.harness.pk]['reason'], long_reason)  # not cut short
+        self.assertEqual(lines[self.harness.pk]['to_build'], 2)
+        self.assertEqual(lines[self.harness_b.pk]['status'], 'covered')
+        self.assertEqual(lines[self.harness_b.pk]['free_stock'], '1')
+
+        # fixed, run again: the record is replaced, the build is linked
+        self.run_plugin()
+        run = self.last_run()
+        line = next(x for x in run['lines'] if x['part'] == self.harness.pk)
+        build = self.builds(self.harness).get()
+        self.assertEqual(
+            (line['status'], line['build'], line['build_reference']),
+            ('created', build.pk, build.reference),
+        )
+
+    def test_record_keeps_other_metadata(self):
+        """Other plugins' metadata on the order is left alone."""
+        self.order.set_metadata('other', {'keep': True})
+        self.add_line(self.harness, 1)
+        self.issue()
+        self.run_plugin()
+        self.order.refresh_from_db()
+        self.assertEqual(self.order.get_metadata('other'), {'keep': True})
+        self.assertIsNotNone(self.order.get_metadata('salesorderbuilds'))
+
+    def test_event_trigger_recorded(self):
+        """A run from the issued event says so."""
+        self.add_line(self.harness, 1)
+        self.issue()
+        with self.captureOnCommitCallbacks(execute=True):
+            self.plugin.process_event('salesorder.issued', id=self.order.pk)
+        self.assertEqual(self.last_run()['trigger'], 'salesorder.issued')
+
+    def api_url(self, run=False):
+        return f'/plugin/salesorderbuilds/order/{self.order.pk}/' + (
+            'run/' if run else ''
+        )
+
+    def test_api_get(self):
+        """The panel's data: last run, linked builds, whether Run again is allowed."""
+        self.add_line(self.harness, 2)
+        response = self.client.get(self.api_url())
+        self.assertEqual(response.status_code, 200)
+        data = response.json()
+        self.assertIsNone(data['last_run'])
+        self.assertFalse(data['can_run'])  # not issued yet
+        self.assertIn('issued', data['run_hint'])
+
+        self.issue()
+        self.run_plugin()
+        data = self.client.get(self.api_url()).json()
+        self.assertTrue(data['can_run'])
+        self.assertEqual(data['order']['reference'], 'SO-0001')
+        self.assertEqual(len(data['builds']), 1)
+        self.assertEqual(data['builds'][0]['quantity'], 2)
+        self.assertTrue(data['builds'][0]['status_text'])
+        self.assertEqual(data['last_run']['lines'][0]['status'], 'created')
+
+    def test_api_run_again(self):
+        """Run again creates what's missing and records who ran it."""
+        self.harness.validate_bom(self.user, valid=False)
+        self.add_line(self.harness, 3)
+        self.issue()
+        self.run_plugin()
+        self.assertEqual(self.builds().count(), 0)
+
+        self.harness.validate_bom(self.user)  # the reason is fixed
+        with self.captureOnCommitCallbacks(execute=True):
+            response = self.client.post(
+                self.api_url(run=True), {}, content_type='application/json'
+            )
+        self.assertEqual(response.status_code, 200, response.content)
+        data = response.json()
+        self.assertEqual(data['last_run']['trigger'], 'manual')
+        self.assertEqual(data['last_run']['user'], self.user.username)
+        self.assertEqual(data['last_run']['created'], 1)
+        self.assertEqual(self.builds().get().quantity, 3)
+
+        # again: nothing more to build, nothing duplicated
+        response = self.client.post(
+            self.api_url(run=True), {}, content_type='application/json'
+        )
+        self.assertEqual(response.json()['last_run']['lines'][0]['status'], 'covered')
+        self.assertEqual(self.builds().count(), 1)
+
+    def test_api_run_not_issued(self):
+        """Run again on a draft order: refused with the reason, nothing created."""
+        self.add_line(self.harness, 1)
+        response = self.client.post(
+            self.api_url(run=True), {}, content_type='application/json'
+        )
+        self.assertEqual(response.status_code, 409)
+        self.assertIn('issued', response.json()['detail'])
+        self.assertEqual(self.builds().count(), 0)
+
+    def test_api_permissions(self):
+        """Not logged in: refused. No permissions: can't view or run."""
+        from django.contrib.auth import get_user_model
+
+        self.add_line(self.harness, 1)
+        self.issue()
+
+        self.client.logout()
+        self.assertIn(self.client.get(self.api_url()).status_code, (401, 403))
+        self.assertIn(self.client.post(self.api_url(run=True)).status_code, (401, 403))
+
+        get_user_model().objects.create_user(
+            username='nobody', password='pw-nobody-123'
+        )
+        self.client.login(username='nobody', password='pw-nobody-123')
+        self.assertEqual(self.client.get(self.api_url()).status_code, 403)
+        self.assertEqual(self.client.post(self.api_url(run=True)).status_code, 403)
+        self.assertEqual(self.builds().count(), 0)
+
+    def test_api_unknown_order(self):
+        """A missing order is a 404."""
+        self.assertEqual(
+            self.client.get('/plugin/salesorderbuilds/order/999999/').status_code, 404
+        )
+
+    def test_panel(self):
+        """The panel shows on sales orders with assembly lines only."""
+        panels = self.plugin.get_ui_panels(
+            None, {'target_model': 'salesorder', 'target_id': self.order.pk}
+        )
+        self.assertEqual(panels, [])  # no assembly lines yet
+
+        self.add_line(self.bolt, 1)
+        self.assertEqual(
+            self.plugin.get_ui_panels(
+                None, {'target_model': 'salesorder', 'target_id': self.order.pk}
+            ),
+            [],
+        )
+
+        self.add_line(self.harness, 1)
+        panels = self.plugin.get_ui_panels(
+            None, {'target_model': 'salesorder', 'target_id': self.order.pk}
+        )
+        self.assertEqual(len(panels), 1)
+        self.assertEqual(panels[0]['title'], 'Auto Builds')
+        self.assertIn('sales_order_panel.js:renderPanel', panels[0]['source'])
+        self.assertEqual(panels[0]['context']['base_url'], '/plugin/salesorderbuilds/')
+
+        self.assertEqual(
+            self.plugin.get_ui_panels(None, {'target_model': 'part', 'target_id': 1}),
+            [],
+        )
+        self.assertEqual(
+            self.plugin.get_ui_panels(
+                None, {'target_model': 'salesorder', 'target_id': 'x'}
+            ),
+            [],
+        )
