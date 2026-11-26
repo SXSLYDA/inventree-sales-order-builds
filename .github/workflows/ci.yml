@@ -10,7 +10,7 @@ name: CI
 
 on:
   push:
-    branches: [master]
+    branches: [main]
     tags: ['v*']
   pull_request:
   workflow_dispatch:
@@ -112,7 +112,7 @@ jobs:
             echo "Release $TAG already exists - leaving it as it is."
             exit 0
           fi
-          gh release create "$TAG" --title "inventree-sales-order-builds $TAG" --notes-file notes.md --verify-tag --latest=auto
+          gh release create "$TAG" --title "inventree-sales-order-builds $TAG" --notes-file notes.md --verify-tag
 
   # A release tag: build that tag and publish it to PyPI (trusted publishing - no token).
   # Needs the "pypi" environment in this repo and the trusted publisher on pypi.org.

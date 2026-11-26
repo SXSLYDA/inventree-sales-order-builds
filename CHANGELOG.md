@@ -4,6 +4,9 @@ Add notes for the next release under **Unreleased** as you work. `build-and-bump
 
 ## Unreleased
 
+- Default branch renamed to `main`, matching the other OMG InvenTree plugins; CI now runs on pushes to `main`
+- Fixed the GitHub release step in CI: `--latest=auto` isn't a valid `gh release create` option, so the release failed after the tests passed. GitHub now picks the latest release itself (its default).
+
 ## 0.1.2 — 2026-11-26
 
 - **Auto Builds panel on sales orders** (orders with assembly lines): what happened to each assembly part the last time the plugin ran - build created (with a link), nothing to build, or skipped with the **full** reason (a notification only has room for 250 characters, so long reasons such as OMG's BOM check were cut off) - plus every build order linked to the order
